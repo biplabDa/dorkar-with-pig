@@ -36,7 +36,7 @@ const SplashScreen = ({navigation}) => {
       const hasSession = await restoreSession();
       if (active) {
         navigation.replace(hasSession
-          ? hasSession.role === 'ADMIN' ? 'AdminDashboard' : 'Home'
+          ? hasSession.role === 'ADMIN' ? 'PigFarm' : 'Home'
           : 'Login');
       }
     }, 2500);
