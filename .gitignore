@@ -39,6 +39,13 @@ build/Release
 
 # Dependency directories
 node_modules/
+android/.gradle/
+android/**/build/
+android/**/.cxx/
+android/local.properties
+ios/Pods/
+ios/build/
+ios/.xcode.env.local
 jspm_packages/
 
 # Snowpack dependency directory (https://snowpack.dev/)

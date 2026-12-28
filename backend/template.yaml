@@ -1,0 +1,424 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Dorkar mobile backend (Cognito, Lambda, HTTP API, Aurora DSQL).
+
+Parameters:
+  CognitoUserPoolId:
+    Type: String
+    Default: us-east-1_8LSbPMdD8
+    Description: Existing Cognito user pool ID for Dorkar users.
+  CognitoAppClientId:
+    Type: String
+    Default: 3uc50dfkfev0d8u7ljem6psmrj
+    Description: Existing public app client ID (must not have a client secret).
+  CognitoUsernameSecret:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: Stable secret key used to derive opaque Cognito usernames from mobile numbers. Keep unchanged for all existing users.
+  DsqlClusterId:
+    Type: String
+    Default: 5fugfu2tlunv4hpfpnwjskqxrm
+    Description: Existing Aurora DSQL cluster ID in this AWS account and region.
+  DsqlClusterEndpoint:
+    Type: String
+    Default: 5fugfu2tlunv4hpfpnwjskqxrm.dsql.us-east-1.on.aws
+    Description: Existing Aurora DSQL cluster endpoint.
+  CorsAllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: Browser origin allowed by the HTTP API. Set to the exact frontend origin in production.
+  CognitoRefreshTokenRotation:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Set true when refresh token rotation is enabled on the Cognito app client.
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 15
+    Environment:
+      Variables:
+        COGNITO_USER_POOL_ID: !Ref CognitoUserPoolId
+        COGNITO_CLIENT_ID: !Ref CognitoAppClientId
+        COGNITO_REFRESH_TOKEN_ROTATION: !Ref CognitoRefreshTokenRotation
+
+Resources:
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref CorsAllowedOrigin]
+        AllowHeaders: [authorization, content-type]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+      Auth:
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub 'https://cognito-idp.${AWS::Region}.amazonaws.com/${CognitoUserPoolId}'
+              audience: [!Ref CognitoAppClientId]
+
+  AuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: auth.handler
+      Timeout: 20
+      Environment:
+        Variables:
+          COGNITO_USERNAME_SECRET: !Ref CognitoUsernameSecret
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - cognito-idp:SignUp
+                - cognito-idp:AdminConfirmSignUp
+                - cognito-idp:AdminUpdateUserAttributes
+                - cognito-idp:ConfirmSignUp
+                - cognito-idp:ResendConfirmationCode
+                - cognito-idp:InitiateAuth
+                - cognito-idp:GetTokensFromRefreshToken
+                - cognito-idp:ForgotPassword
+                - cognito-idp:ConfirmForgotPassword
+              Resource: !Sub 'arn:${AWS::Partition}:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/${CognitoUserPoolId}'
+      Events:
+        Register:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/register,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        ConfirmRegistration:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/confirm-registration,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        ResendConfirmation:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/resend-confirmation,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        Login:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/login,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        ForgotPassword:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/forgot-password,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        ResetPassword:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/reset-password,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+        Refresh:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /auth/refresh,
+              Method: POST,
+              Auth: { Authorizer: NONE },
+            }
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: api.handler
+      Timeout: 20
+      Role: !GetAtt ApiFunctionRole.Arn
+      Environment:
+        Variables:
+          DSQL_ENDPOINT: !Ref DsqlClusterEndpoint
+          DSQL_REGION: !Ref AWS::Region
+          DATABASE_NAME: postgres
+          ALLOWED_ORIGIN: !Ref CorsAllowedOrigin
+      Events:
+        ProfileGet:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /me,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        ProfilePut:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /me,
+              Method: PUT,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        RequirementsList:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /requirements,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        RequirementsCreate:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /requirements,
+              Method: POST,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        RequirementGet:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/requirements/{id}',
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        RequirementCancel:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/requirements/{id}',
+              Method: PATCH,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        RequirementStatus:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/requirements/{id}/status',
+              Method: PATCH,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        NotificationsList:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /notifications,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        NotificationRead:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/notifications/{id}/read',
+              Method: PATCH,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        NotificationsReadAll:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /notifications/read-all,
+              Method: POST,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        AdminRequirements:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /admin/requirements,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        AdminStats:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /admin/stats,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+
+  PigFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: pig/handler.handler
+      Timeout: 20
+      Role: !GetAtt ApiFunctionRole.Arn
+      Environment:
+        Variables:
+          DSQL_ENDPOINT: !Ref DsqlClusterEndpoint
+          DSQL_REGION: !Ref AWS::Region
+          DATABASE_NAME: postgres
+          ALLOWED_ORIGIN: !Ref CorsAllowedOrigin
+      Events:
+        PigFarmExport:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/export, Method: GET, Auth: { Authorizer: CognitoJwt } }
+        PigInvestmentsList:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/investments, Method: GET, Auth: { Authorizer: CognitoJwt } }
+        PigInvestmentsCreate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/investments, Method: POST, Auth: { Authorizer: CognitoJwt } }
+        PigInvestmentUpdate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/investments/{id}', Method: PUT, Auth: { Authorizer: CognitoJwt } }
+        PigInvestmentDelete:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/investments/{id}', Method: DELETE, Auth: { Authorizer: CognitoJwt } }
+        PigIncomeList:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/income, Method: GET, Auth: { Authorizer: CognitoJwt } }
+        PigIncomeCreate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/income, Method: POST, Auth: { Authorizer: CognitoJwt } }
+        PigIncomeUpdate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/income/{id}', Method: PUT, Auth: { Authorizer: CognitoJwt } }
+        PigIncomeDelete:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/income/{id}', Method: DELETE, Auth: { Authorizer: CognitoJwt } }
+        PigExpensesList:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /pig/expenses,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        PigExpensesCreate:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /pig/expenses,
+              Method: POST,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        PigExpenseUpdate:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/pig/expenses/{id}',
+              Method: PUT,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        PigExpenseDelete:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: '/pig/expenses/{id}',
+              Method: DELETE,
+              Auth: { Authorizer: CognitoJwt },
+            }
+        PigSummary:
+          Type: HttpApi
+          Properties:
+            {
+              ApiId: !Ref HttpApi,
+              Path: /pig/summary,
+              Method: GET,
+              Auth: { Authorizer: CognitoJwt },
+            }
+
+  DatabaseMigrationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: src/
+      Handler: migrate.handler
+      Timeout: 120
+      Environment:
+        Variables:
+          DSQL_ENDPOINT: !Ref DsqlClusterEndpoint
+          DSQL_REGION: !Ref AWS::Region
+          API_DATABASE_ROLE_ARN: !GetAtt ApiFunctionRole.Arn
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${DsqlClusterId}'
+  ApiFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole'
+      Policies:
+        - PolicyName: ConnectToDorkarDsql
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dsql:DbConnect
+                Resource: !Sub 'arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${DsqlClusterId}'
+  DatabaseSchema:
+    Type: Custom::DorkarDatabaseSchema
+    DependsOn: [ApiFunctionRole]
+    Properties:
+      ServiceToken: !GetAtt DatabaseMigrationFunction.Arn
+      DsqlEndpoint: !Ref DsqlClusterEndpoint
+      DatabaseName: postgres
+      ApiDatabaseRoleArn: !GetAtt ApiFunctionRole.Arn
+      SchemaVersion: '7'
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway base URL
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  AwsRegion: { Value: !Ref AWS::Region }
+  UserPoolId: { Value: !Ref CognitoUserPoolId }
+  UserPoolClientId: { Value: !Ref CognitoAppClientId }
+  DsqlClusterEndpoint: { Value: !Ref DsqlClusterEndpoint }
