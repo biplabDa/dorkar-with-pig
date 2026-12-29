@@ -20,6 +20,7 @@ import NotificationsScreen from './src/screens/customer/NotificationsScreen';
 import ProfileScreen from './src/screens/customer/ProfileScreen';
 import AdminDashboardScreen from './src/screens/admin/AdminDashboardScreen';
 import PigDashboardScreen from './src/screens/pig/PigDashboardScreen';
+import PigExpenseCategoriesScreen from './src/screens/pig/PigExpenseCategoriesScreen';
 
 const Stack = createNativeStackNavigator();
 
@@ -91,6 +92,7 @@ const App = () => {
           <Stack.Screen name="PigFarmExpenses" component={PigDashboardScreen} initialParams={{section: 'expenses'}} />
           <Stack.Screen name="PigFarmIncome" component={PigDashboardScreen} initialParams={{section: 'income'}} />
           <Stack.Screen name="PigFarmReports" component={PigDashboardScreen} initialParams={{section: 'reports'}} />
+          <Stack.Screen name="PigFarmCategories" component={PigExpenseCategoriesScreen} />
 
           <Stack.Screen
             name="RequirementForm"

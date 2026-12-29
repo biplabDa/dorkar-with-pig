@@ -291,6 +291,22 @@ Resources:
           Type: HttpApi
           Properties:
             { ApiId: !Ref HttpApi, Path: /pig/export, Method: GET, Auth: { Authorizer: CognitoJwt } }
+        PigExpenseCategoriesList:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/categories, Method: GET, Auth: { Authorizer: CognitoJwt } }
+        PigExpenseCategoryCreate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: /pig/categories, Method: POST, Auth: { Authorizer: CognitoJwt } }
+        PigExpenseCategoryUpdate:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/categories/{id}', Method: PUT, Auth: { Authorizer: CognitoJwt } }
+        PigExpenseCategoryDelete:
+          Type: HttpApi
+          Properties:
+            { ApiId: !Ref HttpApi, Path: '/pig/categories/{id}', Method: DELETE, Auth: { Authorizer: CognitoJwt } }
         PigInvestmentsList:
           Type: HttpApi
           Properties:
@@ -412,7 +428,7 @@ Resources:
       DsqlEndpoint: !Ref DsqlClusterEndpoint
       DatabaseName: postgres
       ApiDatabaseRoleArn: !GetAtt ApiFunctionRole.Arn
-      SchemaVersion: '7'
+      SchemaVersion: '8'
 
 Outputs:
   ApiUrl:

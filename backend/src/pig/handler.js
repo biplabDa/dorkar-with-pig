@@ -2,10 +2,10 @@
 
 const {getPool} = require('../dsql');
 
-const CATEGORIES = new Set([
+const DEFAULT_EXPENSE_CATEGORIES = [
   'Feed', 'Piglets', 'Veterinary', 'Medicine', 'Labor', 'Utilities',
   'Equipment', 'Transport', 'Maintenance', 'Other',
-]);
+];
 const PAYMENT_METHODS = new Set(['Cash', 'UPI', 'Bank', 'Card', 'Other']);
 const INCOME_SOURCES = new Set(['Pig sale', 'Manure', 'Breeding', 'Other']);
 
@@ -60,9 +60,7 @@ function expenseInput(body) {
   const notes = typeof body.notes === 'string' ? body.notes.trim() : '';
   const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod : '';
 
-  if (!CATEGORIES.has(category)) {
-    throw Object.assign(new Error('Choose a valid expense category.'), {statusCode: 400});
-  }
+  if (!category || category.length > 24) throw Object.assign(new Error('Choose an expense category of up to 24 characters.'), {statusCode: 400});
   if (!Number.isFinite(amount) || amount <= 0 || amount > 999999999 || Math.round(amount * 100) !== amount * 100) {
     throw Object.assign(new Error('Amount must be a positive value with up to two decimal places.'), {statusCode: 400});
   }
@@ -73,6 +71,31 @@ function expenseInput(body) {
     throw Object.assign(new Error('Vendor, notes, or payment method is invalid.'), {statusCode: 400});
   }
   return {category, amount, expenseDate, vendor, paymentMethod, notes};
+}
+
+function expenseCategoryInput(body) {
+  const name = typeof body.name === 'string' ? body.name.trim().replace(/\s+/g, ' ') : '';
+  if (!name || name.length > 24) {
+    throw Object.assign(new Error('Category name is required and must be 24 characters or fewer.'), {statusCode: 400});
+  }
+  return name;
+}
+
+async function ensureDefaultExpenseCategories(db, owner) {
+  for (const name of DEFAULT_EXPENSE_CATEGORIES) {
+    await db.query(
+      'INSERT INTO pig_expense_categories (user_sub, name) VALUES ($1, $2) ON CONFLICT (user_sub, name) DO NOTHING',
+      [owner, name],
+    );
+  }
+}
+
+async function requireExpenseCategory(db, owner, name) {
+  const result = await db.query(
+    'SELECT id FROM pig_expense_categories WHERE user_sub = $1 AND name = $2 AND is_active = true LIMIT 1',
+    [owner, name],
+  );
+  if (!result.rowCount) throw Object.assign(new Error('Choose an active expense category.'), {statusCode: 400});
 }
 
 function normalizeExpense(row) {
@@ -138,6 +161,12 @@ function monthBounds(month) {
   return [`${month}-01`, nextMonth];
 }
 
+const EXPORT_HEADERS = {
+  Expenses: ['Date', 'Category', 'Amount', 'Vendor', 'Payment method', 'Notes'],
+  Income: ['Date', 'Source', 'Amount', 'Buyer', 'Notes'],
+  'Partner investments': ['Date', 'Partner', 'Amount', 'Notes'],
+};
+
 exports.handler = async event => {
   const method = event.requestContext?.http?.method || 'GET';
   if (method === 'OPTIONS') return respond(204, {});
@@ -149,13 +178,15 @@ exports.handler = async event => {
   const path = event.rawPath || '/';
   const owner = claims.sub;
   const pathParameters = event.pathParameters || {};
+  if (path === '/pig/export' && method === 'GET' && !validMonth(event.queryStringParameters?.month)) {
+    return respond(400, {error: 'Month must use YYYY-MM format.'});
+  }
 
   try {
     const db = await getPool(event.requestContext?.requestId || 'pig-api');
 
     if (path === '/pig/export' && method === 'GET') {
       const month = event.queryStringParameters?.month;
-      if (!validMonth(month)) return respond(400, {error: 'Month must use YYYY-MM format.'});
       const [from, until] = monthBounds(month);
       const [expenses, income, investments] = await Promise.all([
         db.query('SELECT category, amount, expense_date, vendor, payment_method, notes FROM pig_expenses WHERE user_sub = $1 AND expense_date >= $2::date AND expense_date < $3::date ORDER BY expense_date ASC, created_at ASC', [owner, from, until]),
@@ -164,12 +195,91 @@ exports.handler = async event => {
       ]);
       return respond(200, {
         filename: `pig-farm-ledger-${month}.xlsx`,
+        headers: EXPORT_HEADERS,
         sheets: {
-          Expenses: expenses.rows.map(row => ({Date: csvDate(row.expense_date), Category: row.category, Amount: Number(row.amount), Vendor: row.vendor, 'Payment method': row.payment_method, Notes: row.notes})),
-          Income: income.rows.map(row => ({Date: csvDate(row.income_date), Source: row.source, Amount: Number(row.amount), Buyer: row.buyer, Notes: row.notes})),
-          'Partner investments': investments.rows.map(row => ({Date: csvDate(row.contribution_date), Partner: row.partner_name, Amount: Number(row.amount), Notes: row.notes})),
+          Expenses: expenses.rows.map(row => ({Date: csvDate(row.expense_date), Category: row.category, Amount: Number(row.amount), Vendor: row.vendor || '', 'Payment method': row.payment_method, Notes: row.notes || ''})),
+          Income: income.rows.map(row => ({Date: csvDate(row.income_date), Source: row.source, Amount: Number(row.amount), Buyer: row.buyer || '', Notes: row.notes || ''})),
+          'Partner investments': investments.rows.map(row => ({Date: csvDate(row.contribution_date), Partner: row.partner_name, Amount: Number(row.amount), Notes: row.notes || ''})),
         },
       });
+    }
+
+    if (path === '/pig/categories' && method === 'GET') {
+      await ensureDefaultExpenseCategories(db, owner);
+      const result = await db.query(
+        'SELECT id, name FROM pig_expense_categories WHERE user_sub = $1 AND is_active = true ORDER BY name ASC',
+        [owner],
+      );
+      return respond(200, {items: result.rows.map(row => ({id: row.id, name: row.name}))});
+    }
+
+    if (path === '/pig/categories' && method === 'POST') {
+      const name = expenseCategoryInput(parseBody(event));
+      const existing = await db.query(
+        'SELECT id, name, is_active FROM pig_expense_categories WHERE user_sub = $1 AND lower(name) = lower($2) LIMIT 1',
+        [owner, name],
+      );
+      if (existing.rowCount && existing.rows[0].is_active) {
+        return respond(409, {error: 'That expense category already exists.'});
+      }
+      if (existing.rowCount) {
+        const result = await db.query(
+          'UPDATE pig_expense_categories SET name = $3, is_active = true, updated_at = now() WHERE id = $1 AND user_sub = $2 RETURNING id, name',
+          [existing.rows[0].id, owner, name],
+        );
+        return respond(200, {item: result.rows[0]});
+      }
+      const result = await db.query(
+        'INSERT INTO pig_expense_categories (user_sub, name) VALUES ($1, $2) RETURNING id, name',
+        [owner, name],
+      );
+      return respond(201, {item: result.rows[0]});
+    }
+
+    if (/^\/pig\/categories\/[^/]+$/.test(path) && pathParameters.id) {
+      if (method === 'PUT') {
+        const name = expenseCategoryInput(parseBody(event));
+        const current = await db.query(
+          'SELECT id, name FROM pig_expense_categories WHERE id = $1 AND user_sub = $2 AND is_active = true',
+          [pathParameters.id, owner],
+        );
+        if (!current.rowCount) return respond(404, {error: 'Expense category not found.'});
+        const duplicate = await db.query(
+          'SELECT id FROM pig_expense_categories WHERE user_sub = $1 AND lower(name) = lower($2) AND id <> $3 LIMIT 1',
+          [owner, name, pathParameters.id],
+        );
+        if (duplicate.rowCount) return respond(409, {error: 'That expense category already exists.'});
+        const result = await db.query(
+          'UPDATE pig_expense_categories SET name = $3, updated_at = now() WHERE id = $1 AND user_sub = $2 RETURNING id, name',
+          [pathParameters.id, owner, name],
+        );
+        if (current.rows[0].name !== name) {
+          await db.query(
+            'UPDATE pig_expenses SET category = $3, updated_at = now() WHERE user_sub = $1 AND category = $2',
+            [owner, current.rows[0].name, name],
+          );
+        }
+        return respond(200, {item: result.rows[0]});
+      }
+      if (method === 'DELETE') {
+        const current = await db.query(
+          'SELECT id, name FROM pig_expense_categories WHERE id = $1 AND user_sub = $2 AND is_active = true',
+          [pathParameters.id, owner],
+        );
+        if (!current.rowCount) return respond(404, {error: 'Expense category not found.'});
+        const expenses = await db.query(
+          'SELECT COUNT(*)::int AS count FROM pig_expenses WHERE user_sub = $1 AND category = $2',
+          [owner, current.rows[0].name],
+        );
+        if (Number(expenses.rows[0].count) > 0) {
+          return respond(409, {error: 'This category has expense records. Edit those records to another category before deleting it.'});
+        }
+        await db.query(
+          'UPDATE pig_expense_categories SET is_active = false, updated_at = now() WHERE id = $1 AND user_sub = $2',
+          [pathParameters.id, owner],
+        );
+        return respond(200, {id: pathParameters.id, deleted: true});
+      }
     }
 
     if (path === '/pig/investments' && method === 'GET') {
@@ -296,6 +406,7 @@ exports.handler = async event => {
 
     if (path === '/pig/expenses' && method === 'POST') {
       const input = expenseInput(parseBody(event));
+      await requireExpenseCategory(db, owner, input.category);
       const result = await db.query(
         `INSERT INTO pig_expenses (user_sub, category, amount, expense_date, vendor, payment_method, notes)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -343,6 +454,7 @@ exports.handler = async event => {
     if (/^\/pig\/expenses\/[^/]+$/.test(path) && pathParameters.id) {
       if (method === 'PUT') {
         const input = expenseInput(parseBody(event));
+        await requireExpenseCategory(db, owner, input.category);
         const result = await db.query(
           `UPDATE pig_expenses SET category = $3, amount = $4, expense_date = $5,
              vendor = $6, payment_method = $7, notes = $8, updated_at = now()

@@ -1,16 +1,3 @@
-export const PIG_EXPENSE_CATEGORIES = [
-  'Feed',
-  'Piglets',
-  'Veterinary',
-  'Medicine',
-  'Labor',
-  'Utilities',
-  'Equipment',
-  'Transport',
-  'Maintenance',
-  'Other',
-];
-
 export const PIG_PAYMENT_METHODS = ['Cash', 'UPI', 'Bank', 'Card', 'Other'];
 
 export function currentPigMonth(date = new Date()) {

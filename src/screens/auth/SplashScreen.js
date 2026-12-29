@@ -8,7 +8,7 @@ import {
 } from 'react-native';
 
 import theme from '../../constants/theme';
-import {restoreSession} from '../../services/api';
+import {isBiometricLoginEnabled, restoreSession, unlockBiometricSession} from '../../services/api';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 
 const SplashScreen = ({navigation}) => {
@@ -33,10 +33,22 @@ const SplashScreen = ({navigation}) => {
 
     let active = true;
     const timer = setTimeout(async () => {
-      const hasSession = await restoreSession();
+      let profile = false;
+      try {
+        profile = await restoreSession();
+        if (!profile && await isBiometricLoginEnabled()) {
+          try {
+            profile = await unlockBiometricSession();
+          } catch {
+            // Keep password sign-in available if biometric unlock is canceled or unavailable.
+          }
+        }
+      } catch {
+        profile = false;
+      }
       if (active) {
-        navigation.replace(hasSession
-          ? hasSession.role === 'ADMIN' ? 'PigFarm' : 'Home'
+        navigation.replace(profile
+          ? profile.role === 'ADMIN' ? 'PigFarm' : 'Home'
           : 'Login');
       }
     }, 2500);

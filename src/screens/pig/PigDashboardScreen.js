@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StatusBar,
@@ -21,18 +22,14 @@ import PigExpenseFormModal from './PigExpenseFormModal';
 import PigIncomeFormModal from './PigIncomeFormModal';
 import PigInvestmentFormModal from './PigInvestmentFormModal';
 import PigMonthPickerModal from './PigMonthPickerModal';
-import {createPigExpense, createPigIncome, createPigInvestment, deletePigExpense, deletePigIncome, deletePigInvestment, getPigExpenses, getPigExport, getPigIncome, getPigInvestments, getPigSummary, updatePigExpense, updatePigIncome, updatePigInvestment} from './pigApi';
+import {createPigExpense, createPigExpenseCategory, createPigIncome, createPigInvestment, deletePigExpense, deletePigIncome, deletePigInvestment, getPigExpenseCategories, getPigExpenses, getPigExport, getPigIncome, getPigInvestments, getPigSummary, updatePigExpense, updatePigIncome, updatePigInvestment} from './pigApi';
 import {currentPigMonth, formatPigDate, formatRupees} from './pigConstants';
-
-const EXPENSE_ICONS = {
-  Feed: '🌾', Piglets: '🐽', Veterinary: '🩺', Medicine: '💊', Labor: '👩‍🌾',
-  Utilities: '💡', Equipment: '🛠️', Transport: '🚚', Maintenance: '🔧', Other: '✨',
-};
 
 const FARM_SECTIONS = [
   {key: 'overview', title: 'Overview', subtitle: 'Farm at a glance', route: 'PigFarm'},
   {key: 'partners', title: 'Partner investments', subtitle: 'Contributions by partner and date', route: 'PigFarmPartners'},
   {key: 'expenses', title: 'Expenses', subtitle: 'Farm costs and categories', route: 'PigFarmExpenses'},
+  {key: 'categories', title: 'Expense categories', subtitle: 'Add, rename or remove cost categories', route: 'PigFarmCategories'},
   {key: 'income', title: 'Farm income', subtitle: 'Sales and other revenue', route: 'PigFarmIncome'},
   {key: 'reports', title: 'Reports', subtitle: 'Monthly cashflow breakdown', route: 'PigFarmReports'},
 ];
@@ -50,6 +47,7 @@ export default function PigDashboardScreen({navigation, route}) {
   const [month, setMonth] = useState(currentPigMonth());
   const [summary, setSummary] = useState({monthTotal: 0, allTimeTotal: 0, categories: []});
   const [expenses, setExpenses] = useState([]);
+  const [expenseCategories, setExpenseCategories] = useState([]);
   const [expenseSearch, setExpenseSearch] = useState('');
   const [expenseOffset, setExpenseOffset] = useState(0);
   const [expenseTotal, setExpenseTotal] = useState(0);
@@ -92,9 +90,10 @@ export default function PigDashboardScreen({navigation, route}) {
     }
     if (showSpinner) setLoading(true);
     try {
-      const [nextSummary, nextExpenses, nextIncome, nextInvestments] = await Promise.all([getPigSummary(monthToLoad), getPigExpenses(monthToLoad, {search: expenseSearch, limit: 30, offset: 0}), getPigIncome(monthToLoad, {search: incomeSearch, limit: 30, offset: 0}), getPigInvestments(monthToLoad, {search: investmentSearch, limit: 30, offset: 0})]);
+      const [nextSummary, nextExpenses, nextIncome, nextInvestments, nextCategories] = await Promise.all([getPigSummary(monthToLoad), getPigExpenses(monthToLoad, {search: expenseSearch, limit: 30, offset: 0}), getPigIncome(monthToLoad, {search: incomeSearch, limit: 30, offset: 0}), getPigInvestments(monthToLoad, {search: investmentSearch, limit: 30, offset: 0}), getPigExpenseCategories().catch(() => ({items: []}))]);
       setSummary(nextSummary);
       setExpenses(nextExpenses.items || []);
+      setExpenseCategories(nextCategories.items || []);
       setExpenseOffset(nextExpenses.nextOffset || 0);
       setExpenseTotal(nextExpenses.total || 0);
       setExpenseHasMore(Boolean(nextExpenses.hasMore));
@@ -189,6 +188,12 @@ export default function PigDashboardScreen({navigation, route}) {
     }
   };
 
+  const addExpenseCategory = async name => {
+    const result = await createPigExpenseCategory(name);
+    setExpenseCategories(current => [...current, result.item].sort((first, second) => first.name.localeCompare(second.name)));
+    return result.item;
+  };
+
   const saveIncome = async payload => {
     try {
       if (editingIncome) await updatePigIncome(editingIncome.id, payload);
@@ -224,7 +229,7 @@ export default function PigDashboardScreen({navigation, route}) {
       const workbook = XLSX.utils.book_new();
       Object.entries(data.sheets || {}).forEach(([sheetName, rows]) => {
         const dataRows = rows || [];
-        const headers = dataRows.length ? Object.keys(dataRows[0]) : [];
+        const headers = data.headers?.[sheetName] || (dataRows.length ? Object.keys(dataRows[0]) : []);
         const worksheet = XLSX.utils.aoa_to_sheet([headers, ...dataRows.map(row => headers.map(header => row[header] ?? ''))]);
         worksheet['!cols'] = headers.map(header => ({wch: Math.min(32, Math.max(14, header.length + 3))}));
         XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
@@ -237,7 +242,7 @@ export default function PigDashboardScreen({navigation, route}) {
         url: `file://${filePath}`,
         type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         filename: data.filename,
-        saveToFiles: true,
+        ...(Platform.OS === 'ios' ? {saveToFiles: true} : {}),
         failOnCancel: false,
       });
     } catch (error) {
@@ -321,6 +326,7 @@ export default function PigDashboardScreen({navigation, route}) {
       </View>
 
       <ScrollView
+        style={styles.scrollView}
         contentContainerStyle={[styles.content, {width: '100%', maxWidth: 780, alignSelf: 'center', paddingHorizontal: Math.max(15, Math.min(30, width * 0.045))}]}
         onScroll={({nativeEvent}) => {
           const distanceToBottom = nativeEvent.contentSize.height - nativeEvent.layoutMeasurement.height - nativeEvent.contentOffset.y;
@@ -372,9 +378,9 @@ export default function PigDashboardScreen({navigation, route}) {
         {showOverview ? <>
           <View style={styles.overviewSectionHeading}><Text style={styles.overviewSectionTitle}>Lifetime performance</Text><Text style={styles.overviewSectionHint}>All recorded farm activity</Text></View>
           <View style={styles.lifetimeGrid}>
-            <View style={[styles.lifetimeCard, styles.lifetimeCost, width < 390 && styles.lifetimeCardCompact]}><Text style={styles.lifetimeLabel}>FARM COSTS</Text><Text style={styles.lifetimeValue}>{formatRupees(summary.allTimeTotal)}</Text></View>
-            <View style={[styles.lifetimeCard, styles.lifetimeSales, width < 390 && styles.lifetimeCardCompact]}><Text style={styles.lifetimeLabel}>SALES INCOME</Text><Text style={styles.lifetimeValue}>{formatRupees(summary.allTimeIncome)}</Text></View>
-            <View style={[styles.lifetimeCard, styles.lifetimeNet, width < 390 && styles.lifetimeCardCompact]}><Text style={styles.lifetimeLabel}>NET CASHFLOW</Text><Text style={styles.lifetimeValue}>{formatRupees(summary.allTimeNet)}</Text></View>
+            <View style={[styles.lifetimeCard, styles.lifetimeCost, width < 390 && styles.lifetimeCardCompact]}><Text style={styles.lifetimeLabel}>FARM COSTS</Text><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={styles.lifetimeValue}>{formatRupees(summary.allTimeTotal)}</Text></View>
+            <View style={[styles.lifetimeCard, styles.lifetimeSales, width < 390 && styles.lifetimeCardCompact]}><Text style={styles.lifetimeLabel}>SALES INCOME</Text><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={styles.lifetimeValue}>{formatRupees(summary.allTimeIncome)}</Text></View>
+            <View style={[styles.lifetimeCard, styles.lifetimeNet, width < 390 && styles.lifetimeCardCompact, width < 390 && styles.lifetimeNetCompact]}><Text style={styles.lifetimeLabel}>NET CASHFLOW</Text><Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={styles.lifetimeValue}>{formatRupees(summary.allTimeNet)}</Text></View>
           </View>
           <View style={styles.quickLinks}>
             <TouchableOpacity style={styles.quickLink} onPress={() => openSection('partners')}><Text style={styles.quickLinkIcon}>👥</Text><Text style={styles.quickLinkText}>Partners</Text></TouchableOpacity>
@@ -386,24 +392,24 @@ export default function PigDashboardScreen({navigation, route}) {
         </> : null}
 
         {(showOverview || showReports) ? <View style={[styles.summaryRow, width < 390 && styles.summaryStack]}>
-          <View style={[styles.summaryCard, styles.monthCard]}>
+          <View style={[styles.summaryCard, styles.monthCard, width < 390 && styles.summaryStackCard]}>
             <Text style={[styles.summaryLabel, styles.summaryLabelLight]}>FARM COSTS · THIS MONTH</Text>
-            <Text style={[styles.summaryAmount, styles.summaryAmountLight]}>{formatRupees(summary.monthTotal)}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={[styles.summaryAmount, styles.summaryAmountLight]}>{formatRupees(summary.monthTotal)}</Text>
             <Text style={[styles.summaryHint, styles.summaryHintLight]}>{summary.monthCount || 0} recorded expenses</Text>
           </View>
-          <View style={[styles.summaryCard, styles.allTimeCard]}>
+          <View style={[styles.summaryCard, styles.allTimeCard, width < 390 && styles.summaryStackCard]}>
             <Text style={[styles.summaryLabel, styles.summaryLabelLight]}>SALES · THIS MONTH</Text>
-            <Text style={[styles.summaryAmount, styles.summaryAmountLight]}>{formatRupees(summary.monthIncome)}</Text>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={[styles.summaryAmount, styles.summaryAmountLight]}>{formatRupees(summary.monthIncome)}</Text>
             <Text style={[styles.summaryHint, styles.summaryHintLight]}>{summary.monthIncomeCount || 0} income entries</Text>
           </View>
         </View> : null}
 
         {(showOverview || showReports) ? <View style={styles.netCard}>
-          <View><Text style={styles.netLabel}>NET THIS MONTH</Text><Text style={styles.netHint}>Sales income minus farm costs</Text></View>
-          <Text style={[styles.netAmount, (summary.monthNet || 0) < 0 && styles.lossAmount]}>{formatRupees(summary.monthNet)}</Text>
+          <View style={styles.netCopy}><Text style={styles.netLabel}>NET THIS MONTH</Text><Text style={styles.netHint}>Sales income minus farm costs</Text></View>
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.72} style={[styles.netAmount, (summary.monthNet || 0) < 0 && styles.lossAmount]}>{formatRupees(summary.monthNet)}</Text>
         </View> : null}
 
-        {showReports ? <View style={styles.exportCard}><View style={styles.exportCopy}><Text style={styles.exportTitle}>Download farm workbook</Text><Text style={styles.exportHint}>Expenses, income and partner investments for {reportingMonth}</Text></View><TouchableOpacity accessibilityRole="button" disabled={exporting} onPress={exportLedger} style={[styles.exportButton, exporting && styles.exportButtonDisabled]}>{exporting ? <ActivityIndicator color="#FFFFFF" size="small"/> : <Text style={styles.exportButtonText}>Download Excel file</Text>}</TouchableOpacity><Text style={styles.exportFootnote}>Excel workbook with separate sheets · choose Save to Files from the share menu</Text></View> : null}
+        {showReports ? <View style={styles.exportCard}><View style={styles.exportCopy}><Text style={styles.exportTitle}>Export farm workbook</Text><Text style={styles.exportHint}>Expenses, income and partner investments for {reportingMonth}</Text></View><TouchableOpacity accessibilityRole="button" disabled={exporting} onPress={exportLedger} style={[styles.exportButton, exporting && styles.exportButtonDisabled]}>{exporting ? <ActivityIndicator color="#FFFFFF" size="small"/> : <Text style={styles.exportButtonText}>Export Excel file</Text>}</TouchableOpacity><Text style={styles.exportFootnote}>{Platform.OS === 'ios' ? 'Excel workbook with separate sheets · save a copy to Files' : 'Excel workbook with separate sheets · choose an app to save or share the file'}</Text></View> : null}
 
         {showPartners ? <><View style={styles.sectionHeader}>
           <View>
@@ -455,7 +461,7 @@ export default function PigDashboardScreen({navigation, route}) {
 
         {loading ? <ActivityIndicator style={styles.loader} color="#176B3A" size="large" /> : expenses.length ? expenses.map(expense => (
           <View key={expense.id} style={styles.expenseCard}>
-            <View style={styles.expenseIcon}><Text style={styles.expenseIconText}>{EXPENSE_ICONS[expense.category] || '✨'}</Text></View>
+            <View style={styles.expenseIcon}><Text style={styles.expenseIconText}>✨</Text></View>
             <View style={styles.expenseBody}>
               <View style={styles.expenseTop}>
                 <Text style={styles.expenseCategory}>{expense.category}</Text>
@@ -490,7 +496,7 @@ export default function PigDashboardScreen({navigation, route}) {
         {!income.length && !loading ? <View style={styles.emptyCategories}><Text style={styles.emptyText}>{incomeSearch ? 'No income entries match your search.' : 'No sales income recorded for this month.'}</Text></View> : null}</> : null}
       </ScrollView>
 
-      <PigExpenseFormModal visible={formVisible} expense={editingExpense} onClose={closeForm} onSave={saveExpense} />
+      <PigExpenseFormModal visible={formVisible} expense={editingExpense} categories={expenseCategories} onAddCategory={addExpenseCategory} onClose={closeForm} onSave={saveExpense} />
       <PigIncomeFormModal visible={incomeVisible} income={editingIncome} onClose={() => {setIncomeVisible(false); setEditingIncome(null);}} onSave={saveIncome} />
       <PigInvestmentFormModal visible={investmentVisible} partners={partnerTotals.map(partner => partner.partnerName)} investment={editingInvestment} onClose={() => {setInvestmentVisible(false); setEditingInvestment(null);}} onSave={saveInvestment} />
       <PigMonthPickerModal
@@ -519,7 +525,8 @@ export default function PigDashboardScreen({navigation, route}) {
 
 const styles = StyleSheet.create({
   safeArea: {flex: 1, backgroundColor: '#FFF8F1'},
-  header: {minHeight: 78, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, backgroundColor: '#355442'},
+  header: {height: 78, flexShrink: 0, zIndex: 1, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 18, backgroundColor: '#355442'},
+  scrollView: {flex: 1},
   backButton: {width: 38, height: 42, justifyContent: 'center'},
   backText: {fontSize: 34, color: '#FFFFFF', lineHeight: 38},
   menuIcon: {fontSize: 23, color: '#FFFFFF', fontWeight: '700'},
@@ -546,13 +553,15 @@ const styles = StyleSheet.create({
   refreshButton: {width: 42, height: 42, borderRadius: 14, backgroundColor: '#E0ECCD', alignItems: 'center', justifyContent: 'center'},
   refreshText: {fontSize: 24, color: '#355442'},
   summaryRow: {flexDirection: 'row', gap: 10},
-  summaryStack: {flexDirection: 'column'},
+  summaryStack: {flexDirection: 'column', alignItems: 'stretch'},
+  summaryStackCard: {flex: 0, width: '100%'},
   overviewSectionHeading: {marginTop: 21, marginBottom: 11},
   overviewSectionTitle: {fontSize: 16, color: '#493E36', fontWeight: '900'},
   overviewSectionHint: {fontSize: 10, color: '#9A857A', marginTop: 3},
   lifetimeGrid: {flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 9},
   lifetimeCard: {width: '31.5%', minHeight: 77, padding: 11, borderRadius: 16, justifyContent: 'center'},
   lifetimeCardCompact: {width: '48.5%'},
+  lifetimeNetCompact: {width: '100%'},
   lifetimeCost: {backgroundColor: '#FFF0E9'},
   lifetimeSales: {backgroundColor: '#EAF3E6'},
   lifetimeNet: {backgroundColor: '#EEEAF8'},
@@ -570,10 +579,11 @@ const styles = StyleSheet.create({
   exportButtonDisabled: {opacity: 0.65},
   exportButtonText: {fontSize: 13, color: '#FFFFFF', fontWeight: '900'},
   exportFootnote: {fontSize: 10, color: '#9A857A', textAlign: 'center', marginTop: 9},
-  netCard: {marginTop: 10, minHeight: 70, paddingHorizontal: 16, borderRadius: 18, backgroundColor: '#E4F1DE', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  netCard: {marginTop: 10, minHeight: 70, paddingVertical: 12, paddingHorizontal: 16, borderRadius: 18, backgroundColor: '#E4F1DE', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  netCopy: {flex: 1, minWidth: 0, paddingRight: 12},
   netLabel: {fontSize: 10, letterSpacing: 1, color: '#496D45', fontWeight: '900'},
   netHint: {fontSize: 10, color: '#71866B', marginTop: 5},
-  netAmount: {fontSize: 20, color: '#2D7041', fontWeight: '900'},
+  netAmount: {flexShrink: 1, maxWidth: '48%', fontSize: 20, color: '#2D7041', fontWeight: '900', textAlign: 'right'},
   lossAmount: {color: '#C75B48'},
   summaryCard: {flex: 1, minHeight: 126, borderRadius: 20, padding: 15, justifyContent: 'center', shadowColor: '#684D40', shadowOffset: {width: 0, height: 5}, shadowOpacity: 0.12, shadowRadius: 9, elevation: 3},
   monthCard: {backgroundColor: '#E8765D'},

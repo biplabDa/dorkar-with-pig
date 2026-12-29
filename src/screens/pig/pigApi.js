@@ -17,6 +17,11 @@ export const updatePigExpense = (id, expense) =>
 export const deletePigExpense = id =>
   apiRequest(`/pig/expenses/${encodeURIComponent(id)}`, {method: 'DELETE'});
 
+export const getPigExpenseCategories = () => apiRequest('/pig/categories');
+export const createPigExpenseCategory = name => apiRequest('/pig/categories', {method: 'POST', body: {name}});
+export const updatePigExpenseCategory = (id, name) => apiRequest(`/pig/categories/${encodeURIComponent(id)}`, {method: 'PUT', body: {name}});
+export const deletePigExpenseCategory = id => apiRequest(`/pig/categories/${encodeURIComponent(id)}`, {method: 'DELETE'});
+
 export const getPigIncome = (month, options = {}) => {
   const query = `month=${encodeURIComponent(month)}&search=${encodeURIComponent(options.search || '')}&limit=${encodeURIComponent(options.limit || 30)}&offset=${encodeURIComponent(options.offset || 0)}`;
   return apiRequest(`/pig/income?${query}`);

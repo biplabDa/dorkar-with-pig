@@ -34,6 +34,10 @@ Users register with a name, Indian mobile number, and password. After Cognito cr
 | POST | `/pig/expenses` | Admin | Add a pig farm expense |
 | PUT | `/pig/expenses/{id}` | Admin | Edit a pig farm expense |
 | DELETE | `/pig/expenses/{id}` | Admin | Delete a pig farm expense |
+| GET | `/pig/categories` | Admin | List the administrator's active expense categories |
+| POST | `/pig/categories` | Admin | Add an expense category |
+| PUT | `/pig/categories/{id}` | Admin | Rename an expense category and its existing expense records |
+| DELETE | `/pig/categories/{id}` | Admin | Delete an unused expense category |
 | GET | `/pig/income?month=YYYY-MM&search=...&limit=30&offset=0` | Admin | Search and page farm income by source, buyer, and note |
 | POST | `/pig/income` | Admin | Record pig farm income |
 | PUT | `/pig/income/{id}` | Admin | Edit a farm income entry |
@@ -48,7 +52,7 @@ Authenticated requests use `Authorization: Bearer <Cognito ID token>`. Admin rou
 
 Requirements store category-specific form answers in the `category_details` JSONB column. The customer and admin requirement-detail endpoints return these values as `categoryDetails`. The migration adds the nullable column for an existing Aurora DSQL table; older rows are returned as an empty object, and new API writes supply an object. The fresh-table definition uses an empty-object default. The current form uses this field for land purpose, transport pickup/destination, and driver vehicle/license/experience details.
 
-Pig farm screens and service code are isolated under `src/screens/pig/`, with a dedicated `PigFunction` Lambda handler under `backend/src/pig/`. Expenses, income, and partner investments are stored separately in the `pig_expenses`, `pig_income`, and `pig_investments` tables and scoped to the signed-in administrator. Deploy the updated SAM stack to create the table and activate the `/pig` routes.
+Pig farm screens and service code are isolated under `src/screens/pig/`, with a dedicated `PigFunction` Lambda handler under `backend/src/pig/`. Expenses, expense categories, income, and partner investments are scoped to the signed-in administrator. Existing expense categories are added as defaults the first time an administrator loads the category list; later category changes are stored in `pig_expense_categories`. Renaming a category also renames its existing expenses. Deleting a category is blocked while expenses still use it. Deploy the updated SAM stack to apply the schema migration and activate the `/pig` routes.
 
 Aurora DSQL requires `ASYNC` for index creation. If applying `backend/db/schema.sql` manually, use `CREATE INDEX ASYNC IF NOT EXISTS ...`; each command returns a `job_id`. Wait for each index build with `SELECT sys.wait_for_job('<job_id>');`. The deployed schema migration does this automatically.
 

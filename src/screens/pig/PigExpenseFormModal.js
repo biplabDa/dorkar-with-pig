@@ -1,6 +1,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -11,16 +12,16 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import {formatPigDate, PIG_EXPENSE_CATEGORIES, PIG_PAYMENT_METHODS} from './pigConstants';
+import {formatPigDate, PIG_PAYMENT_METHODS} from './pigConstants';
 
 const today = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 };
 
-export default function PigExpenseFormModal({visible, expense, onClose, onSave}) {
+export default function PigExpenseFormModal({visible, expense, categories = [], onAddCategory, onClose, onSave}) {
   const scrollViewRef = useRef(null);
-  const [category, setCategory] = useState(PIG_EXPENSE_CATEGORIES[0]);
+  const [category, setCategory] = useState('');
   const [amount, setAmount] = useState('');
   const [date, setDate] = useState(today());
   const [vendor, setVendor] = useState('');
@@ -28,6 +29,9 @@ export default function PigExpenseFormModal({visible, expense, onClose, onSave})
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
+  const [addingCategory, setAddingCategory] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [categorySaving, setCategorySaving] = useState(false);
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const now = new Date();
@@ -36,17 +40,44 @@ export default function PigExpenseFormModal({visible, expense, onClose, onSave})
 
   useEffect(() => {
     if (!visible) return;
-    setCategory(expense?.category || PIG_EXPENSE_CATEGORIES[0]);
+    setCategory(expense?.category || categories[0]?.name || '');
     setAmount(expense ? String(expense.amount) : '');
     setDate(expense?.expenseDate || today());
     setVendor(expense?.vendor || '');
     setPaymentMethod(expense?.paymentMethod || 'Cash');
     setNotes(expense?.notes || '');
     setCategoryPickerOpen(false);
+    setAddingCategory(false);
+    setNewCategoryName('');
     setCalendarOpen(false);
     const initialDate = new Date(`${expense?.expenseDate || today()}T12:00:00`);
     setCalendarMonth(new Date(initialDate.getFullYear(), initialDate.getMonth(), 1));
   }, [visible, expense]);
+
+  useEffect(() => {
+    if (visible && !expense && !category && categories.length) setCategory(categories[0].name);
+  }, [visible, expense, category, categories]);
+
+  const addCategory = async () => {
+    const cleanedName = newCategoryName.trim().replace(/\s+/g, ' ');
+    if (!cleanedName || cleanedName.length > 24) {
+      Alert.alert('Category name required', 'Enter a category name with 1 to 24 characters.');
+      return;
+    }
+    if (!onAddCategory) return;
+    setCategorySaving(true);
+    try {
+      const created = await onAddCategory(cleanedName);
+      setCategory(created.name);
+      setNewCategoryName('');
+      setAddingCategory(false);
+      setCategoryPickerOpen(false);
+    } catch (error) {
+      Alert.alert('Unable to add category', error.message);
+    } finally {
+      setCategorySaving(false);
+    }
+  };
 
   const moveCalendar = offset => setCalendarMonth(current => new Date(current.getFullYear(), current.getMonth() + offset, 1));
 
@@ -66,6 +97,10 @@ export default function PigExpenseFormModal({visible, expense, onClose, onSave})
 
   const save = async () => {
     const parsedAmount = Number(amount.replace(/,/g, '').trim());
+    if (!category) {
+      onClose('Add an expense category before recording an expense.');
+      return;
+    }
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 999999999) {
       onClose('Enter an expense amount greater than zero.');
       return;
@@ -115,26 +150,58 @@ export default function PigExpenseFormModal({visible, expense, onClose, onSave})
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel={`Expense category: ${category}`}
+              disabled={!categories.length}
               accessibilityState={{expanded: categoryPickerOpen}}
               onPress={() => {setCategoryPickerOpen(open => !open); setCalendarOpen(false);}}
               style={styles.selectBox}>
-              <Text style={styles.selectValue}>{category}</Text>
+              <Text style={styles.selectValue}>{category || 'No categories available'}</Text>
               <Text style={styles.selectArrow}>{categoryPickerOpen ? '⌃' : '⌄'}</Text>
             </TouchableOpacity>
             {categoryPickerOpen ? (
-              <View style={styles.dropdown}>
-                {PIG_EXPENSE_CATEGORIES.map(item => (
+              <ScrollView
+                nestedScrollEnabled
+                keyboardShouldPersistTaps="handled"
+                showsVerticalScrollIndicator
+                style={styles.dropdown}
+                contentContainerStyle={styles.dropdownContent}>
+                {categories.map(item => (
                   <TouchableOpacity
-                    key={item}
+                    key={item.id}
                     accessibilityRole="button"
-                    accessibilityState={{selected: category === item}}
-                    onPress={() => {setCategory(item); setCategoryPickerOpen(false);}}
-                    style={[styles.dropdownOption, category === item && styles.dropdownOptionSelected]}>
-                    <Text style={[styles.dropdownText, category === item && styles.chipTextSelected]}>{item}</Text>
-                    {category === item ? <Text style={styles.checkmark}>✓</Text> : null}
+                    accessibilityState={{selected: category === item.name}}
+                    onPress={() => {setCategory(item.name); setCategoryPickerOpen(false);}}
+                    style={[styles.dropdownOption, category === item.name && styles.dropdownOptionSelected]}>
+                    <Text style={[styles.dropdownText, category === item.name && styles.chipTextSelected]}>{item.name}</Text>
+                    {category === item.name ? <Text style={styles.checkmark}>✓</Text> : null}
                   </TouchableOpacity>
                 ))}
-              </View>
+                {addingCategory ? (
+                  <View style={styles.addCategoryForm}>
+                    <TextInput
+                      autoFocus
+                      value={newCategoryName}
+                      onChangeText={setNewCategoryName}
+                      placeholder="New category name"
+                      maxLength={24}
+                      returnKeyType="done"
+                      onSubmitEditing={addCategory}
+                      style={styles.addCategoryInput}
+                    />
+                    <View style={styles.addCategoryActions}>
+                      <TouchableOpacity onPress={() => {setAddingCategory(false); setNewCategoryName('');}} style={styles.cancelCategoryButton}>
+                        <Text style={styles.cancelCategoryText}>Cancel</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity disabled={categorySaving} onPress={addCategory} style={[styles.confirmCategoryButton, categorySaving && styles.confirmCategoryButtonDisabled]}>
+                        {categorySaving ? <ActivityIndicator color="#FFFFFF" size="small" /> : <Text style={styles.confirmCategoryText}>Add category</Text>}
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : (
+                  <TouchableOpacity onPress={() => setAddingCategory(true)} style={styles.addCategoryRow}>
+                    <Text style={styles.addCategoryText}>＋ Add a new category</Text>
+                  </TouchableOpacity>
+                )}
+              </ScrollView>
             ) : null}
 
             <Text style={styles.label}>Amount (₹) *</Text>
@@ -220,7 +287,18 @@ const styles = StyleSheet.create({
   selectValue: {fontSize: 14, fontWeight: '700', color: '#493E36'},
   selectArrow: {fontSize: 19, color: '#D86E59'},
   calendarIcon: {fontSize: 18, color: '#D86E59'},
-  dropdown: {marginTop: 5, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F0DED4', borderRadius: 13, overflow: 'hidden'},
+  dropdown: {maxHeight: 220, marginTop: 5, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#F0DED4', borderRadius: 13, overflow: 'hidden'},
+  dropdownContent: {flexGrow: 0},
+  addCategoryRow: {minHeight: 45, justifyContent: 'center', paddingHorizontal: 13, backgroundColor: '#F5F8F1'},
+  addCategoryText: {fontSize: 12, color: '#3E7A4A', fontWeight: '900'},
+  addCategoryForm: {padding: 10, backgroundColor: '#F5F8F1'},
+  addCategoryInput: {minHeight: 42, paddingHorizontal: 11, borderWidth: 1, borderColor: '#E0E8DA', borderRadius: 10, color: '#493E36', backgroundColor: '#FFFFFF', fontSize: 12},
+  addCategoryActions: {flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginTop: 8},
+  cancelCategoryButton: {paddingHorizontal: 12, paddingVertical: 9},
+  cancelCategoryText: {fontSize: 11, color: '#8A8179', fontWeight: '800'},
+  confirmCategoryButton: {minWidth: 105, minHeight: 36, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#355442'},
+  confirmCategoryButtonDisabled: {opacity: 0.65},
+  confirmCategoryText: {fontSize: 11, color: '#FFFFFF', fontWeight: '900'},
   dropdownOption: {minHeight: 43, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 13, borderBottomWidth: 1, borderBottomColor: '#F8F0EB'},
   dropdownOptionSelected: {backgroundColor: '#FFF0E9'},
   dropdownText: {fontSize: 13, color: '#62534A'},
